@@ -2,12 +2,24 @@ name: Build Native Kotlin APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
+      GRADLE_DISTRIBUTION_URL: https://services.gradle.org/distributions/gradle-8.4-bin.zip
 
     steps:
       - name: Checkout repository
@@ -16,26 +28,56 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
 
-      - name: Ensure Android SDK Packages & Licenses
+      - name: Set up Android SDK packages
+        shell: bash
         run: |
-          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          export ANDROID_HOME="$ANDROID_SDK_ROOT"
-          yes | sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null 2>&1 || true
-          sdkmanager --sdk_root="$ANDROID_SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.4'
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$ANDROID_SDK_ROOT/cmdline-tools" -type f -name sdkmanager -perm -111 | head -n 1)"
+          fi
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+          if [[ -z "$SDKMANAGER" || ! -x "$SDKMANAGER" ]]; then
+            echo "sdkmanager was not found under $ANDROID_SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
 
-      - name: Upload APK Artifact
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Install Gradle 8.4
+        shell: bash
+        run: |
+          curl --fail --location --show-error \
+            "$GRADLE_DISTRIBUTION_URL" \
+            --output /tmp/gradle-8.4-bin.zip
+
+          unzip -q /tmp/gradle-8.4-bin.zip -d /tmp
+          echo "/tmp/gradle-8.4/bin" >> "$GITHUB_PATH"
+
+      - name: Verify build tools
+        shell: bash
+        run: |
+          java -version
+          gradle --version
+          test -f "$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
+
+      - name: Build debug APK
+        shell: bash
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: Ar-Rihla-Native-Kotlin-v7-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
